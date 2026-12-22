@@ -1,13 +1,20 @@
 # GoldCage 桌面镜像：Debian + XFCE 桌面（Selkies 串流，浏览器访问）
 # 预装：Claude 桌面版（官方 apt 源）、Google Chrome（arm64 无官方包时退回 Chromium）、
 #       中文字体、fcitx5（已安装，默认不启动）、gnome-keyring（保存 Claude 登录状态）、ssh 客户端、keysync 输入法模块
-ARG BASE_IMAGE=lscr.io/linuxserver/webtop:debian-xfce
+ARG BASE_IMAGE=ghcr.nju.edu.cn/linuxserver/webtop:debian-xfce
+ARG DEBIAN_MIRROR=http://mirrors.tuna.tsinghua.edu.cn
 
 # --- 编译 keysync GTK 输入法模块（防丢字，原理见 keysync/im-keysync.c 开头注释）---
 # 用同一个底座编译，保证和运行时的 GTK 版本一致；编译工具只留在这一阶段，不进最终镜像
 # 构建缓存键：e4lpDJndLrgPtYbLi6bYfkdo
 FROM ${BASE_IMAGE} AS keysync
+ARG DEBIAN_MIRROR=http://mirrors.tuna.tsinghua.edu.cn
 RUN set -eux; \
+    unset http_proxy https_proxy all_proxy HTTP_PROXY HTTPS_PROXY ALL_PROXY; \
+    for f in /etc/apt/sources.list /etc/apt/sources.list.d/*.sources /etc/apt/sources.list.d/*.list; do \
+      [ -f "$f" ] || continue; \
+      sed -i -E "s#https?://(deb|cdn-fastly\.deb|security)\.debian\.org#${DEBIAN_MIRROR}#g" "$f"; \
+    done; \
     retry() { n=0; until "$@"; do n=$((n+1)); [ "$n" -ge 3 ] && return 1; sleep 2; done; }; \
     retry apt-get update; \
     retry env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
@@ -16,7 +23,9 @@ COPY keysync/im-keysync.c /src/
 RUN gcc -shared -fPIC -O2 -Wall -Werror -o /src/im-keysync.so /src/im-keysync.c \
         $(pkg-config --cflags --libs gtk+-3.0 x11)
 
-FROM ${BASE_IMAGE}
+# --- 阶段 1：纯国内源直连底座（0 代理流量；可先用 --target base-direct 单独构建缓存）---
+FROM ${BASE_IMAGE} AS base-direct
+ARG DEBIAN_MIRROR=http://mirrors.tuna.tsinghua.edu.cn
 
 LABEL org.opencontainers.image.title="GoldCage" \
       org.opencontainers.image.description="GoldCage 金丝笼：免费、源码公开的 Claude 隔离桌面方案。作者 jidouqie，欢迎抖音关注「吉豆茄」。" \
@@ -33,6 +42,11 @@ ENV TZ=America/Los_Angeles \
     GTK_IM_MODULE=keysync
 
 RUN set -eux; \
+    unset http_proxy https_proxy all_proxy HTTP_PROXY HTTPS_PROXY ALL_PROXY; \
+    for f in /etc/apt/sources.list /etc/apt/sources.list.d/*.sources /etc/apt/sources.list.d/*.list; do \
+      [ -f "$f" ] || continue; \
+      sed -i -E "s#https?://(deb|cdn-fastly\.deb|security)\.debian\.org#${DEBIAN_MIRROR}#g" "$f"; \
+    done; \
     printf 'Acquire::Retries "5";\nAcquire::http::Pipeline-Depth "0";\n' > /etc/apt/apt.conf.d/80retries; \
     retry() { n=0; until "$@"; do n=$((n+1)); [ "$n" -ge 3 ] && return 1; sleep 2; done; }; \
     retry apt-get update; \
@@ -44,34 +58,17 @@ RUN set -eux; \
         fcitx5-frontend-qt5 fcitx5-config-qt im-config \
         gnome-keyring libsecret-1-0 libsecret-tools dbus-x11 xfce4-terminal; \
     \
+    # arm64 直接从国内 Debian 源装 Chromium（Google 官方 Linux Chrome 无 arm64 包，省代理且免失败回退）
+    if [ "$(dpkg --print-architecture)" = "arm64" ]; then \
+      retry env DEBIAN_FRONTEND=noninteractive apt-get install -y chromium; \
+    fi; \
+    \
     # --- 固定时区、地区与语言为美国洛杉矶 (America/Los_Angeles / en_US.UTF-8) ---
     ln -snf /usr/share/zoneinfo/America/Los_Angeles /etc/localtime; \
     echo "America/Los_Angeles" > /etc/timezone; \
     sed -i 's/^# *en_US.UTF-8 UTF-8/en_US.UTF-8 UTF-8/' /etc/locale.gen; \
     locale-gen en_US.UTF-8; \
-    update-locale LANG=en_US.UTF-8 LC_ALL=en_US.UTF-8 LANGUAGE=en_US:en
-
-RUN set -eux; \
-    retry() { n=0; until "$@"; do n=$((n+1)); [ "$n" -ge 3 ] && return 1; sleep 2; done; }; \
-    # --- Claude 桌面版官方 apt 源（校验签名指纹）---
-    retry curl -fsSLo /usr/share/keyrings/claude-desktop-archive-keyring.asc \
-        https://downloads.claude.ai/claude-desktop/key.asc; \
-    gpg --show-keys --with-colons /usr/share/keyrings/claude-desktop-archive-keyring.asc \
-        | grep -q "fpr:::::::::${CLAUDE_KEY_FPR}:"; \
-    echo "deb [arch=amd64,arm64 signed-by=/usr/share/keyrings/claude-desktop-archive-keyring.asc] https://downloads.claude.ai/claude-desktop/apt/stable stable main" \
-        > /etc/apt/sources.list.d/claude-desktop.list; \
-    \
-    # --- Google Chrome 官方 apt 源 ---
-    retry curl -fsSL https://dl.google.com/linux/linux_signing_key.pub \
-        | gpg --dearmor -o /usr/share/keyrings/google-chrome.gpg; \
-    echo "deb [arch=amd64,arm64 signed-by=/usr/share/keyrings/google-chrome.gpg] https://dl.google.com/linux/chrome/deb/ stable main" \
-        > /etc/apt/sources.list.d/google-chrome.list; \
-    \
-    retry apt-get update; \
-    # 不装推荐包：Cowork 需要的 QEMU/KVM 在容器里用不了
-    retry env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends claude-desktop; \
-    retry env DEBIAN_FRONTEND=noninteractive apt-get install -y google-chrome-stable \
-        || retry env DEBIAN_FRONTEND=noninteractive apt-get install -y chromium; \
+    update-locale LANG=en_US.UTF-8 LC_ALL=en_US.UTF-8 LANGUAGE=en_US:en; \
     \
     # 固定、与真机无关的 machine-id
     echo "c1a0deb0c1a0deb0c1a0deb0c1a0deb0" > /etc/machine-id; \
@@ -109,3 +106,35 @@ RUN set -eux; \
         /usr/share/selkies/web-notice/index.html; \
     grep -q gc-notice /usr/share/selkies/web-notice/index.html; \
     printf '\n[ -r /etc/profile.d/zz-notice.sh ] && . /etc/profile.d/zz-notice.sh\n' >> /etc/bash.bashrc
+
+# --- 阶段 2：海外官方源（仅 Claude Desktop 与 amd64 Chrome 走构建代理）---
+FROM base-direct AS final
+ARG CLAUDE_KEY_FPR=31DDDE24DDFAB679F42D7BD2BAA929FF1A7ECACE
+
+RUN set -eux; \
+    retry() { n=0; until "$@"; do n=$((n+1)); [ "$n" -ge 3 ] && return 1; sleep 2; done; }; \
+    # --- Claude 桌面版官方 apt 源（校验签名指纹）---
+    retry curl -fsSLo /usr/share/keyrings/claude-desktop-archive-keyring.asc \
+        https://downloads.claude.ai/claude-desktop/key.asc; \
+    gpg --show-keys --with-colons /usr/share/keyrings/claude-desktop-archive-keyring.asc \
+        | grep -q "fpr:::::::::${CLAUDE_KEY_FPR}:"; \
+    echo "deb [arch=amd64,arm64 signed-by=/usr/share/keyrings/claude-desktop-archive-keyring.asc] https://downloads.claude.ai/claude-desktop/apt/stable stable main" \
+        > /etc/apt/sources.list.d/claude-desktop.list; \
+    \
+    # --- amd64 安装 Google Chrome 官方源（arm64 已在 base-direct 用国内源装好 Chromium）---
+    if [ "$(dpkg --print-architecture)" != "arm64" ]; then \
+      retry curl -fsSL https://dl.google.com/linux/linux_signing_key.pub \
+          | gpg --dearmor -o /usr/share/keyrings/google-chrome.gpg; \
+      echo "deb [arch=amd64 signed-by=/usr/share/keyrings/google-chrome.gpg] https://dl.google.com/linux/chrome/deb/ stable main" \
+          > /etc/apt/sources.list.d/google-chrome.list; \
+    fi; \
+    \
+    retry apt-get update; \
+    # 不装推荐包：Cowork 需要的 QEMU/KVM 在容器里用不了
+    retry env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends claude-desktop; \
+    if [ "$(dpkg --print-architecture)" != "arm64" ]; then \
+      retry env DEBIAN_FRONTEND=noninteractive apt-get install -y google-chrome-stable \
+          || retry env DEBIAN_FRONTEND=noninteractive apt-get install -y chromium; \
+    fi; \
+    \
+    apt-get clean; rm -rf /var/lib/apt/lists/*

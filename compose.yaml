@@ -15,7 +15,7 @@ services:
   # 转发到宿主机上游 SOCKS5 代理（端口在 proxy/sing-box.json 中配置）。
   # desktop 容器本身仍无 NET_ADMIN / SYS_ADMIN / SYS_TIME 权限。
   net:
-    image: ghcr.io/sagernet/sing-box:latest
+    image: ${SINGBOX_IMAGE:-ghcr.nju.edu.cn/sagernet/sing-box:latest}
     # 每套各不相同、看起来像真实电脑的主机名；由启动脚本首次运行时随机生成写进 env 文件
     hostname: ${BOX_HOSTNAME:?请在 env 文件里设置 BOX_HOSTNAME（mac/start.command 会自动生成）}
     extra_hosts:
@@ -37,6 +37,8 @@ services:
     build:
       context: ./desktop
       args:
+        BASE_IMAGE: ${BASE_IMAGE:-ghcr.nju.edu.cn/linuxserver/webtop:debian-xfce}
+        DEBIAN_MIRROR: ${DEBIAN_MIRROR:-http://mirrors.tuna.tsinghua.edu.cn}
         HTTP_PROXY: ${PROXY_URL:-}
         HTTPS_PROXY: ${PROXY_URL:-}
         http_proxy: ${PROXY_URL:-}
