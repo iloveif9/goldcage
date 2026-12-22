@@ -47,7 +47,19 @@ EOF
 cp "$APPS/claude-code.desktop" "$H/Desktop/"
 
 BROWSER_BIN="/usr/bin/google-chrome-stable"
-[ -x "$BROWSER_BIN" ] || BROWSER_BIN="/usr/bin/chromium"
+BROWSER_DESKTOP="google-chrome.desktop"
+BROWSER_ICON="google-chrome"
+BROWSER_NAME="Google Chrome"
+if [ ! -x "$BROWSER_BIN" ]; then
+  if [ -x /usr/local/bin/wrapped-chromium ]; then
+    BROWSER_BIN="/usr/local/bin/wrapped-chromium"
+  else
+    BROWSER_BIN="/usr/bin/chromium"
+  fi
+  BROWSER_DESKTOP="chromium.desktop"
+  BROWSER_ICON="chromium"
+  BROWSER_NAME="Chromium Web Browser"
+fi
 cat > "$APPS/claude-duet.desktop" <<EOF
 [Desktop Entry]
 Type=Application
@@ -59,6 +71,26 @@ Terminal=false
 Categories=Network;Office;
 EOF
 cp "$APPS/claude-duet.desktop" "$H/Desktop/"
+
+# 配置 XFCE 默认浏览器与 xdg-mime，避免 Claude Desktop 调 exo-open 时命中无 --no-sandbox 的裸 chromium 报 Input/output error
+mkdir -p "$H/.config/xfce4" "$H/.local/share/xfce4/helpers"
+cat > "$H/.local/share/xfce4/helpers/custom-WebBrowser.desktop" <<EOF
+[Desktop Entry]
+NoDisplay=true
+Version=1.0
+Encoding=UTF-8
+Type=X-XFCE-Helper
+X-XFCE-Category=WebBrowser
+X-XFCE-CommandsWithParameter=${BROWSER_BIN} ${CHROME_FLAGS} "%s"
+Icon=${BROWSER_ICON}
+Name=${BROWSER_NAME}
+X-XFCE-Commands=${BROWSER_BIN} ${CHROME_FLAGS}
+EOF
+if [ -f "$H/.config/xfce4/helpers.rc" ] && grep -q '^WebBrowser=' "$H/.config/xfce4/helpers.rc"; then
+  sed -i 's/^WebBrowser=.*/WebBrowser=custom-WebBrowser/' "$H/.config/xfce4/helpers.rc"
+else
+  printf 'WebBrowser=custom-WebBrowser\n' >> "$H/.config/xfce4/helpers.rc"
+fi
 
 cat > "$APPS/claude-update.desktop" <<'EOF'
 [Desktop Entry]
@@ -96,6 +128,9 @@ chmod +x "$H/Desktop/"*.desktop 2>/dev/null || true
 # 清理旧的桌面图标坐标缓存，让 XFCE 自动按整齐顺序重新排列桌面图标
 rm -f "$H/.config/xfce4/desktop"/icons.screen*.yaml "$H/.config/xfce4/desktop"/icons.screen*.rc 2>/dev/null || true
 chown -R 1000:1000 "$H/.local" "$H/Desktop" "$H/.config" 2>/dev/null || true
+if command -v xdg-mime >/dev/null 2>&1 && [ -f "$APPS/$BROWSER_DESKTOP" ]; then
+  su -s /bin/bash abc -c "HOME=$H xdg-mime default '$BROWSER_DESKTOP' x-scheme-handler/http x-scheme-handler/https text/html" 2>/dev/null || true
+fi
 
 # 若桌面会话已启动，立即把所有 .desktop 标记为 XFCE 信任启动器并刷新桌面图标排序
 if command -v gio >/dev/null 2>&1; then
