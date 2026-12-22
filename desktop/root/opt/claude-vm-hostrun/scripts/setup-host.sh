@@ -2,8 +2,8 @@
 # claude-vm-hostrun：宿主机端配置。在宿主机上执行（setup-vm.sh 会通过 ssh 自动调用；也可以在宿主机上直接 bash setup-host.sh）。
 # 做三件事，可重复运行：
 #   1. 没有 tmux 就用 Homebrew 装上（没有 Homebrew 则跳过并提示，不会自动装 Homebrew）
-#   2. 在 ~/.zshenv 里维护一段带标记的配置，让 `ssh host '命令'` 这种非交互方式的环境和终端里一致：
-#      PATH 和导出的环境变量（Homebrew 镜像、conda、LANG、各种 *_HOME 等）都取自交互登录 shell 的实际值。
+#   2. 在 ~/.zshenv 里维护一段带标记的配置，让 `ssh host '命令'` 能找到登录终端里的工具。
+#      只同步 PATH 和基础语言、工具配置白名单，不复制代理或密钥变量。
 #      在 ~/.zshrc 里改了环境变量之后，重新运行一次本脚本（或虚拟机里的 setup-vm.sh）刷新快照
 #   3. 建好后台任务日志目录 ~/.cache/vmjobs
 #   4. 可选（--keychain on）：装一个登录后自动启动的 LaunchAgent，让任务用的 tmux 服务运行在桌面登录会话里。
@@ -65,15 +65,14 @@ done' </dev/null 2>/dev/null)
 LOGIN_PATH=$(printf '%s\n' "$DUMP" | sed -n 's/^.*__P__//p' | tail -n 1)
 [ -z "$LOGIN_PATH" ] && log "读取登录 shell 的 PATH 失败，改用常见目录"
 
-# 会话自带的、只对当前终端有意义的、以及提示符相关的变量不存
+# 只快照基础语言和工具配置白名单，PATH 单独处理
 ENV_OUT=""; ENV_NAMES=""
 while IFS= read -r line; do
   k=${line%%=*}
   case "$k" in
     ""|*[!A-Za-z0-9_]*) continue ;;
-    HOME|USER|LOGNAME|SHELL|TERM|PWD|OLDPWD|SHLVL|_|PATH|FPATH|MANPATH|INFOPATH|CDPATH|TMPDIR) continue ;;
-    PS[1-4]|PROMPT*|RPROMPT|RPS[12]|COLUMNS|LINES|CLAUDE_VM_HOSTRUN_SKIP) continue ;;
-    CONDA_SHLVL|CONDA_PROMPT_MODIFIER|ZSH|ZSH_*|P9K_*|ITERM_*|TERM_*|SSH_*|XPC_*|__CF*|TMUX|TMUX_PANE|STARSHIP_*) continue ;;
+    LANG|LC_ALL|LC_CTYPE|HOMEBREW_*|GOPATH|GOBIN|CARGO_HOME|RUSTUP_HOME|NVM_DIR|PYENV_ROOT|UV_*|PIP_INDEX_URL|PIP_TRUSTED_HOST|NPM_CONFIG_REGISTRY|NODE_EXTRA_CA_CERTS|SSL_CERT_FILE|REQUESTS_CA_BUNDLE) ;;
+    *) continue ;;
   esac
   ENV_OUT="${ENV_OUT}export $line
 "
@@ -111,8 +110,8 @@ done
 BLOCK=$(mktemp)
 {
   echo "$BEGIN_MARK"
-  echo "# 由 claude-vm-hostrun/scripts/setup-host.sh 生成：PATH 和环境变量的快照，取自交互登录 shell。"
-  echo "# 作用是让虚拟机通过 ssh 下发的非交互命令和终端里的环境一致。重新运行 setup-host.sh 会刷新这一段。"
+  echo "# 由 claude-vm-hostrun/scripts/setup-host.sh 生成：交互登录 shell 的 PATH 和基础环境变量白名单。"
+  echo "# 供通过 ssh 下发的非交互命令使用。重新运行 setup-host.sh 会刷新这一段。"
   echo 'if [[ -z ${CLAUDE_VM_HOSTRUN_SKIP-} ]]; then'
   echo "typeset -U path"
   echo "path=("

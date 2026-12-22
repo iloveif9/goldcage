@@ -72,11 +72,24 @@ Categories=System;Utility;
 EOF
 cp "$APPS/claude-update.desktop" "$H/Desktop/"
 
-# arm64 上如果只有 Chromium，把 Claude Code 写给 Chrome 的插件连接配置同步一份给 Chromium
+# arm64 上如果只有 Chromium，共用 Claude Code 写给 Chrome 的插件连接配置目录
 SRC="$H/.config/google-chrome/NativeMessagingHosts"
-if ! command -v google-chrome-stable >/dev/null && command -v chromium >/dev/null && [ -d "$SRC" ]; then
-  mkdir -p "$H/.config/chromium/NativeMessagingHosts"
-  cp -f "$SRC"/*.json "$H/.config/chromium/NativeMessagingHosts/" 2>/dev/null || true
+if ! command -v google-chrome-stable >/dev/null && command -v chromium >/dev/null; then
+  mkdir -p "$SRC" "$H/.config/chromium" || exit 1
+  DST="$H/.config/chromium/NativeMessagingHosts"
+  if [ -d "$DST" ] && [ ! -L "$DST" ]; then
+    for j in "$DST"/*.json; do
+      [ -f "$j" ] || continue
+      cp -f "$j" "$SRC/" || exit 1
+    done
+    rm -rf "$DST"
+  fi
+  if [ -L "$DST" ] && [ "$(readlink "$DST")" != "$SRC" ]; then
+    rm -f "$DST"
+  fi
+  if [ ! -e "$DST" ] && [ ! -L "$DST" ]; then
+    ln -s "$SRC" "$DST"
+  fi
 fi
 
 chmod +x "$H/Desktop/"*.desktop 2>/dev/null || true

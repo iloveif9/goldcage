@@ -81,15 +81,14 @@ if [ -f "$XFWM4" ]; then
   sed -i -E "s|(name=\"theme\" type=\"string\" value=)\"[^\"]+\"|\1\"${WM_THEME}\"|" "$XFWM4"
 fi
 
-# 5b) 锁定 Chrome Accept-Language 为 en-US,en，清除账号同步带进来的 zh-CN 语言项
-CHROME_PREFS="$H/.config/google-chrome/Default/Preferences"
-if [ -f "$CHROME_PREFS" ] && command -v jq >/dev/null 2>&1; then
-  tmp_prefs="$(mktemp)"
-  if jq '.intl.accept_languages = "en-US,en" | .intl.selected_languages = "en-US,en" | .spellcheck.dictionaries = ["en-US"] | del(.account_values.intl, .account_values.translate_recent_target, .account_values.translate_recent_targets, .translate_blocked_languages, .translate_recent_target)' "$CHROME_PREFS" > "$tmp_prefs" 2>/dev/null; then
-    mv "$tmp_prefs" "$CHROME_PREFS"
-  else
+# 5b) 锁定 Chrome 和 Chromium 的 Accept-Language 为 en-US,en，清除账号同步带进来的 zh-CN 语言项
+for prefs in "$H/.config/google-chrome/Default/Preferences" "$H/.config/chromium/Default/Preferences"; do
+  [ -f "$prefs" ] && command -v jq >/dev/null 2>&1 || continue
+  tmp_prefs="$(mktemp "${prefs}.XXXXXX")" || continue
+  if ! jq '.intl.accept_languages = "en-US,en" | .intl.selected_languages = "en-US,en" | .spellcheck.dictionaries = ["en-US"] | del(.account_values.intl, .account_values.translate_recent_target, .account_values.translate_recent_targets, .translate_blocked_languages, .translate_recent_target)' "$prefs" > "$tmp_prefs" 2>/dev/null ||
+     ! mv "$tmp_prefs" "$prefs"; then
     rm -f "$tmp_prefs"
   fi
-fi
+done
 
 chown -R "$U:$U" "$H/.config" "$H/.local" "$H/.bashrc" "$H/Desktop" 2>/dev/null || true

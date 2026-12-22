@@ -5,20 +5,20 @@ description: 在物理宿主机上运行命令的详细用法和排错（hostrun
 
 # claude-vm-hostrun：在宿主机上干活
 
-这台机器是虚拟机，Claude 运行在这里；重活通过 SSH 交给物理宿主机执行。
+当前环境是 GoldCage Docker Linux 容器，Claude 运行在这里；重活通过 SSH 交给物理宿主机执行。
 
 - 宿主机：{{HOST_IP}}，用户 {{HOST_USER}}，主目录 {{HOST_HOME}}，配置 {{HOST_SPEC}}
 - SSH 别名：`{{HOST_ALIAS}}`（免密）
-- 方案仓库：`{{REPO}}`（README 里有完整说明和「踩过的坑」）
+- 初始化与刷新入口：容器内运行 `box-hostrun-setup`（模板与脚本目录 `{{REPO}}`）
 
 ## 路径对应关系
 
 {{PATH_MAP}}
 
-- `hostrun` 会把当前目录自动换算成宿主机上的同一个目录。`hostrun --path <路径>` 只做换算，符号链接和 Finder 替身都能识别。
-- 虚拟机自己的目录（`/Users/{{VM_USER}}/…`、/tmp、临时目录）宿主机看不到。要让宿主机处理的文件必须在共享目录里。
-- 脚本放在虚拟机自己的目录里、宿主机看不到时，把内容从标准输入传过去：`hostrun 'bash -s' < 脚本.sh`。
-- 宿主机文件系统不区分大小写。
+- `hostrun` 会把当前目录自动换算成宿主机上的同一个目录。`hostrun --path <路径>` 只做换算。
+- 容器自己的目录（`/config/…`、`/tmp`、临时目录）宿主机看不到。要让宿主机处理的文件必须在共享目录里（`/workspace/*`、`/skills`）。
+- 脚本放在容器自己的目录里、宿主机看不到时，把内容从标准输入传过去：`hostrun 'bash -s' < 脚本.sh`。
+- macOS 宿主机文件系统默认不区分大小写。
 
 ## hostrun 完整用法
 
@@ -69,7 +69,7 @@ hostrun --fixperms 路径…              让共享目录里的文件对组可�
 
 **装命令行工具**（用户说「装一下 xxx」，或给了 `brew install xxx`、`npm i -g xxx` 这样的命令）：
 1. 在宿主机上装：`hostrun -H 'brew install xxx'`（`npm i -g`、`pip install`、`uv tool install`、`cargo install` 同理）。耗时长的用 `hostrun -H -d 任务名 'brew install xxx'` 放后台，再 `hostrun --wait 任务名 -T 300`。
-2. 确认装好：`hostrun -H 'command -v xxx && xxx --version'`。找不到的话重新运行 `bash "{{REPO}}/scripts/setup-vm.sh"` 刷新 PATH 快照。
+2. 确认装好：`hostrun -H 'command -v xxx && xxx --version'`。找不到的话重新运行 `box-hostrun-setup` 刷新 PATH 快照。
 3. 需要在虚拟机里直接敲 `xxx` 调用时（比如某个 skill 的脚本里写死了这个命令名）：`hostrun --shim xxx`。之后 `xxx 参数…` 会在宿主机上执行，输出和退出码原样返回。
 4. 告诉用户：装在宿主机上，路径是什么，虚拟机里怎么调用。
 
@@ -90,13 +90,13 @@ hostrun --fixperms 路径…              让共享目录里的文件对组可�
 4. skill 依赖的命令行工具、Python 包、node 依赖，按上面的办法装在宿主机。skill 自带的脚本就在共享目录里，用 `hostrun` 在宿主机上原地运行。
 5. 告诉用户：skill 装在宿主机的哪里，已经链接进虚拟机。
 
-不要把 skill 直接装进虚拟机的 `~/.claude/skills/`（会变成只有这台虚拟机有的一份，换虚拟机就丢）。安装器如果把它装到了虚拟机里，运行 `bash "{{REPO}}/scripts/migrate-skills.sh"` 预览，再加 `--apply` 把它搬到宿主机。
+不要把 skill 直接装进容器本地的 `~/.claude/skills/`（会变成只有这个容器有的一份，换容器就丢），应装在宿主机的 `~/.agents/skills/` 再用 `hostrun --link-skill <名字>` 链接。
 
 修改 skill：直接改 `~/.claude/skills/<名字>/` 里的文件，改到的就是宿主机上那一份，所有虚拟机都会看到。
 
 **清单和同步：**
 - 清单在宿主机的 `~/.config/claude-vm-hostrun/manifest`，记录链接了哪些 skill、建了哪些转发命令。`--link-skill`、`--shim` 会自动写进去；`hostrun --manifest` 查看。
-- `hostrun --sync`：照清单把这台虚拟机接上，可以重复运行。新虚拟机运行 `setup-vm.sh` 时会自动执行；别的虚拟机里新装了东西之后，在这台上运行一次就能用上。
+- `hostrun --sync`：照清单把当前容器接上，可以重复运行。新容器运行 `box-hostrun-setup` 时会自动执行；其他容器或宿主机新装了东西之后，在这里运行一次就能用上。
 
 **例外，先告诉用户再做：**
 - 必须和 Claude 在同一台机器上的东西：Claude 应用本身的插件、桌面扩展。
@@ -105,8 +105,8 @@ hostrun --fixperms 路径…              让共享目录里的文件对组可�
 
 ## 环境
 
-- 通过 SSH 执行时，PATH 和导出的环境变量（Homebrew 镜像、conda、LANG、各种 `*_HOME`）取自宿主机终端的快照，存在宿主机 `~/.zshenv` 的 claude-vm-hostrun 段里。
-- 用户在宿主机 `~/.zshrc` 里改了环境变量或装了新工具之后，快照不会自动更新：重新运行 `bash "{{REPO}}/scripts/setup-vm.sh"` 刷新。
+- 通过 SSH 执行时，PATH 和基础工具环境变量取自宿主机终端快照，存在宿主机 `~/.zshenv` 的 claude-vm-hostrun 段里。
+- 用户在宿主机装了新工具或改了 PATH 后，快照不会自动更新：重新运行 `box-hostrun-setup` 刷新。
 - 命令找不到（`command not found`）但用户说终端里能用：先刷新快照；还不行就用 `hostrun 'zsh -lic "命令"'` 加载完整的交互环境。
 
 ## 文件权限
@@ -121,7 +121,7 @@ hostrun --fixperms 路径…              让共享目录里的文件对组可�
 
 {{KEYCHAIN_NOTE}}
 
-钥匙串模式（`setup-vm.sh --keychain on`）的原理：任务用的 tmux 服务由宿主机上的 LaunchAgent（`com.claude-vm-hostrun.tmux`）在桌面登录会话里启动，所以 `hostrun` 的任务和宿主机终端一样能读钥匙串。前提是宿主机有人登录着桌面；宿主机重启后还没登录桌面时，任务会退回到读不到钥匙串的状态，`hostrun` 会给出提醒。`hostrun --ls` 第一行会显示当前状态。
+钥匙串模式（`box-hostrun-setup --keychain on`）的原理：任务用的 tmux 服务由宿主机上的 LaunchAgent（`com.claude-vm-hostrun.tmux`）在桌面登录会话里启动，所以 `hostrun` 的任务和宿主机终端一样能读钥匙串。前提是宿主机有人登录着桌面；宿主机重启后还没登录桌面时，任务会退回到读不到钥匙串的状态，`hostrun` 会给出提醒。`hostrun --ls` 第一行会显示当前状态。
 
 直接用 `ssh {{HOST_ALIAS}} '…'` 运行的命令始终读不到钥匙串，也弹不出图形界面的授权窗口。遇到「未登录」「User interaction is not allowed」「keychain access blocked」时：先确认是不是没走 `hostrun`；钥匙串模式没开或宿主机没登录桌面时，**先找替代路径，不要直接让用户去宿主机终端操作**：
 
@@ -141,7 +141,7 @@ hostrun --fixperms 路径…              让共享目录里的文件对组可�
 | 现象 | 原因和处理 |
 |---|---|
 | `hostrun: 工作目录不在共享目录里` | 和目录无关的命令加 `-H`；要在项目里执行就先 `cd` 到共享目录里的项目，或用 `-C` 指定 |
-| `hostrun: 连不上宿主机` | 宿主机睡眠、关闭了远程登录，或虚拟机网络变了。告诉用户；网络变了就重新运行 `setup-vm.sh`。不要改在虚拟机里跑重活 |
+| `hostrun: 连不上宿主机` | 宿主机睡眠、关闭了远程登录，或网络配置变了。告诉用户；配置变了就重新运行 `box-hostrun-setup`。不要改在容器里跑重活 |
 | `No route to host`、`Operation not permitted` | Claude Code 沙箱拦截了对宿主机或共享目录的访问，关闭沙箱重新运行 |
 | 前台命令超时了 | 任务还在跑：`hostrun --ls` → `--attach` 或 `--wait` |
 | 宿主机上有不认识的任务在跑 | `hostrun --ls` 会显示每个任务来自哪台虚拟机、在哪个目录、跑什么命令 |
@@ -151,4 +151,4 @@ hostrun --fixperms 路径…              让共享目录里的文件对组可�
 | 清单里有、但虚拟机里没有的 skill 或转发命令 | `hostrun --sync` |
 | 配置脚本报「标记不成对」 | 配置文件里的 claude-vm-hostrun 标记被改坏了，手动删掉残留的标记行后重跑 |
 
-自检：`bash "{{REPO}}/scripts/verify.sh"`。全部 OK 才算正常。
+自检：运行 `hostrun -H 'whoami && uname -m'` 验证宿主机连通，或运行 `box-check` 检查容器环境。
